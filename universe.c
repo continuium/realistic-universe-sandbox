@@ -1,6 +1,7 @@
 /* One universe, one rule set: periodic self-gravity, gas pressure with solid contact, heating,
  * fusion, collapse, explosion, black holes. emcc universe.c -O3 -sSINGLE_FILE=1 -o index.html */
 #include <emscripten.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
@@ -33,6 +34,7 @@ static float s_hx[NBH], s_hy[NBH], s_hu[NBH], s_hv[NBH], s_hm[NBH], s_z = 1.0f, 
 static float s_ox[4] = {300.0f, 720.0f, 180.0f, 850.0f}, s_oy[4] = {256.0f, 256.0f, 110.0f, 400.0f};
 static uint32_t s_on[3], s_bank;
 static float s_ovx[4], s_ovy[4];
+static uint32_t s_reborn, s_holemerge;
 static uint32_t s_nh, s_tick, s_rng = 1U, s_pix[PW * PH], s_stat[5], s_done;
 
 static void cic(float x, float y, uint32_t c[4], float w[4])
@@ -86,7 +88,7 @@ static void add_body_mass(void);
 static void gravity(void)
 {
     memset(s_re, 0, sizeof s_re); memset(s_im, 0, sizeof s_im);
-    for (uint32_t i = 0U; i < s_n; i++) { if (s_p[i].dead == 0U) { spread(s_re, s_p[i].x, s_p[i].y, 0.1f * s_mass); } }
+    for (uint32_t i = 0U; i < s_n; i++) { if ((s_p[i].dead == 0U) || (s_p[i].dead == 3U)) { spread(s_re, s_p[i].x, s_p[i].y, 0.1f * s_mass); } }
     for (uint32_t b = 0U; b < s_nh; b++) { s_re[((uint32_t)s_hy[b] / 4U % GY) * GX + (uint32_t)s_hx[b] / 4U % GX] += s_hm[b] * 0.1f; }
     add_body_mass();
     for (uint32_t y = 0U; y < GY; y++) { fft(&s_re[y * GX], &s_im[y * GX], GX, 1U, -1.0f); }
@@ -162,7 +164,7 @@ static void white_hole(void)
 }
 
 /* ---- Bodies: matter that has collapsed. Mass is always whole parcels, so it is conserved. ---- */
-#define NB 500U
+#define NB 640U
 #define SUN 20.0f                 /* mass units per solar mass */
 #define GB 0.006f
 enum { PROTO, STAR, GIANT, WDWARF, NSTAR, HOLE, PLANET, GONE };
@@ -219,19 +221,6 @@ static void absorb(body_t *a, body_t *b)
     a->m += b->m; b->m = 0.0f; b->type = GONE;
 }
 
-/* b comes apart over TEAR steps. keep: 0 = all becomes debris, 1 = all flows into a, 2 = half each. */
-static void begin_tear(body_t *b, const body_t *a, uint8_t keep) { b->tear = 1U; b->keep = keep; b->by = (uint16_t)(a - s_b); }
-static void tear_step(body_t *b)
-{
-    body_t *a = &s_b[b->by];
-    if (a->type == GONE) { b->tear = 0U; return; }
-    const float q = b->m / (float)(TEAR - b->tear + 1U), in = q * ((b->keep == 2U) ? 0.5f : (float)b->keep);
-    a->m += in; b->m -= in;
-    if (b->keep != 1U) { s_axis = atan2f(nearest(a->y - b->y, H), nearest(a->x - b->x, W)); eject(b, q - in, (b->keep == 0U) ? 0.6f : 0.35f, 0U); s_axis = -10.0f; }
-    b->u = a->u; b->v = a->v;   /* bound to the partner: cannot fly through it */
-    b->x = wrapf(b->x + 0.035f * nearest(a->x - b->x, W), W); b->y = wrapf(b->y + 0.035f * nearest(a->y - b->y, H), H);
-    if (++b->tear > TEAR) { a->m += b->m; b->m = 0.0f; b->type = GONE; }
-}
 /* Solid contact: push apart and reflect the closing speed (restitution 0.5), conserving momentum. */
 static void bounce(body_t *a, body_t *b, float rr)
 {
@@ -269,31 +258,20 @@ static void add_body_mass(void)
 }
 static void collide(body_t *a, body_t *b)
 {
-    if ((a->gal != 0U) && (b->gal != 0U)) { a->gal = 3U; b->gal = 3U; }   /* galaxy merger leaves an elliptical */
     if (b->m > a->m) { body_t *t = a; a = b; b = t; }
     if ((b->type == HOLE) && (a->type != HOLE)) { body_t *t = a; a = b; b = t; }
-    /* Planets and grown stars deflect each other; only young clumps and compact objects still merge. */
-    if ((a->type != HOLE) && ((a->type == PLANET) || (b->type == PLANET) || ((a->type != PROTO) && (b->type != PROTO) && !((a->type == NSTAR) && (b->type == NSTAR))))) {
-        bounce(a, b, radius(a) + radius(b));
-        return;
-    }
-    burst(b->x, b->y, b->u, b->v, 60U, 0.3f);
-    if (a->type == HOLE) { begin_tear(b, a, ((b->type == HOLE) || (b->type == PLANET)) ? 1U : 2U); }
-    else if ((a->type == NSTAR) && (b->type == NSTAR)) {              /* kilonova */
-        absorb(a, b); eject(a, 0.05f * a->m, 1.3f, 1U); a->type = HOLE; flash(a->x, a->y);
-    } else {
-        const float du = a->u - b->u, dv = a->v - b->v, rr = radius(a) + radius(b);
-        flash(0.5f * (a->x + b->x), 0.5f * (a->y + b->y));
-        if ((du * du + dv * dv) > (2.0f * GB * (a->m + b->m) / rr)) {   /* faster than escape: rebound and chip */
-            s_axis = atan2f(nearest(b->y - a->y, H), nearest(b->x - a->x, W)) + 1.5708f;
-            eject(a, 0.04f * a->m, 0.4f, 0U); eject(b, 0.12f * b->m, 0.5f, 0U);
-            s_axis = -10.0f;
-            bounce(a, b, rr);
-        } else {                                                        /* slow: stick and merge */
-            const float m = a->m + b->m + 1.0e-6f;
-            a->u = (a->u * a->m + b->u * b->m) / m; a->v = (a->v * a->m + b->v * b->m) / m;
-            b->host = 0U; begin_tear(b, a, 1U);
-        }
+    const float du = a->u - b->u, dv = a->v - b->v, rr = radius(a) + radius(b);
+    const float v2 = du * du + dv * dv;
+    if ((a->type == HOLE) || (v2 <= (2.0f * GB * (a->m + b->m) / rr))) {   /* swallowed or slow: one body */
+        if ((a->type == HOLE) && (b->type == HOLE)) { s_holemerge++; }
+        if (a->gal == 0U) { a->gal = b->gal; }
+        flash(b->x, b->y); burst(b->x, b->y, b->u, b->v, 60U, 0.4f);
+        absorb(a, b);
+        eject(a, 0.05f * a->m, 0.5f, 0U);
+    } else {                                                             /* fast: rebound and shed debris */
+        burst(b->x, b->y, b->u, b->v, 90U, 0.5f);
+        bounce(a, b, rr);
+        eject(a, 0.08f * a->m, 0.5f, 0U); eject(b, 0.2f * b->m, 0.6f, 0U);
     }
 }
 
@@ -303,21 +281,20 @@ static void take_gas(body_t *b, float target, float reach)
     for (uint32_t i = 0U; (i < s_n) && (b->m < target); i += 2U) {
         p_t *a = &s_p[i];
         const float dx = nearest(a->x - b->x, W), dy = nearest(a->y - b->y, H);
-        if ((a->dead == 0U) && ((dx * dx + dy * dy) < reach * reach)) { a->dead = 1U; b->m += s_mass; s_eaten++; }
+        if ((a->dead == 0U) && ((dx * dx + dy * dy) < reach * reach)) { b->u = (b->u * b->m + a->u * s_mass) / (b->m + s_mass); b->v = (b->v * b->m + a->v * s_mass) / (b->m + s_mass); a->dead = 1U; b->m += s_mass; s_eaten++; }
     }
 }
 static void ignite(body_t *b)
 {
-    const float u = frand();
-    if (u > 0.55f) { take_gas(b, SUN * ((u > 0.92f) ? 60.0f + 90.0f * frand() : ((u > 0.75f) ? 8.0f + 20.0f * frand() : 1.0f + 4.0f * frand())), 45.0f); }
     b->type = STAR; b->age = 0.0f;
     const uint32_t n = 1U + (uint32_t)(frand() * 4.0f);
-    for (uint32_t k = 0U; (k < n) && (b->m > 4.0f * s_mass); k++) {   /* planets from the disk */
+    for (uint32_t k = 0U; (k < n) && (s_nb < 320U) && (b->m > 4.0f * s_mass); k++) {   /* planets from the disk */
         const float r = 4.0f + 2.8f * (float)k + radius(b), th = 6.2831853f * frand();
-        const float v = sqrtf(GB * b->m / r);
+        const float v = sqrtf(GB * b->m * r * r / powf(r * r + 16.0f, 1.5f));   /* matches softened gravity */
         body_t *p = new_body(b->x + r * cosf(th), b->y + r * sinf(th), b->u - v * sinf(th), b->v + v * cosf(th), PLANET);
         if (p == NULL) { break; }
-        p->host = (uint16_t)((b - s_b) + 1); p->orb = r; p->ph = th; p->m = s_mass; p->kind = (uint8_t)k; b->m -= s_mass;
+        p->m = s_mass; p->kind = (uint8_t)k; b->m -= s_mass;
+        b->u += s_mass * v * sinf(th) / b->m; b->v -= s_mass * v * cosf(th) / b->m;   /* recoil */
     }
 }
 
@@ -333,7 +310,7 @@ static void supernova(body_t *b)
 }
 static void evolve(body_t *b)
 {
-    const float ms = b->m / SUN, life = 1500.0f * powf(ms + 0.05f, -1.5f) + 1200.0f;
+    const float ms = b->m / SUN, life = 1500.0f * powf(ms + 0.05f, -1.5f) + 500.0f;   /* time compressed */
     b->age += 1.0f;
     if ((b->type == HOLE) && (frand() < 8.0f / (b->m * b->m + 1.0f))) {   /* rate ~ 1/M^2, time compressed */
         eject(b, s_mass, 1.3f, 0U);
@@ -366,63 +343,50 @@ static void new_halo(void)
     if (bx < 0.0f) { return; }
     body_t *b = new_body(bx, by, 0.0f, 0.0f, HOLE);
     if (b == NULL) { return; }
-    take_gas(b, SUN * 8.0f, 20.0f); b->gal = 1U; s_g[s_ng++] = (uint32_t)(b - s_b);
+    take_gas(b, SUN * 8.0f, 20.0f); b->gal = 1U;
+    for (uint32_t k = 0U; k < s_ng; k++) { if (s_g[k] == (uint32_t)(b - s_b)) { return; } }   /* reused slot */
+    s_g[s_ng++] = (uint32_t)(b - s_b);
 }
-/* Gas near a galaxy centre cools into orbit. The spin direction is imposed (stands in for tidal torques). */
+static void user_hole_pull(float x, float y, float *u, float *v)
+{
+    if (s_on[0] == 0U) { return; }
+    const float dx = nearest(s_ox[0] - x, W), dy = nearest(s_oy[0] - y, H), d = sqrtf(dx * dx + dy * dy) + 1.0f;
+    const float g = 18.0f / (d * d + 100.0f);
+    *u += g * dx / d; *v += g * dy / d;
+}
+/* Gas near a galaxy centre cools into orbit. Spin direction and circular speed are set once, at capture;
+   after that only gravity acts, so tails and bridges survive. */
 static void capture(p_t *a)
 {
     for (uint32_t k = 0U; k < s_ng; k++) {
         const body_t *h = &s_b[s_g[k]];
-        const float dx = nearest(a->x - h->x, W), dy = nearest(a->y - h->y, H);
-        if ((h->type == HOLE) && ((dx * dx + dy * dy) < 900.0f) && (frand() < 0.008f)) { a->dead = 3U; a->host = (uint8_t)k; return; }
+        const float dx = nearest(a->x - h->x, W), dy = nearest(a->y - h->y, H), d2 = dx * dx + dy * dy;
+        if ((h->type != HOLE) || (h->gal == 0U) || (d2 >= 900.0f) || (d2 < 4.0f) || (frand() >= 0.008f)) { continue; }
+        const float d = sqrtf(d2);
+        const float mx = 0.0016f * (gather(s_gx, a->x, a->y) - gather(s_gx, h->x, h->y));
+        const float my = 0.0016f * (gather(s_gy, a->x, a->y) - gather(s_gy, h->x, h->y));
+        const float inward = 0.1225f * d / (d2 + 16.0f) + fmaxf(-(mx * dx + my * dy) / d, 0.0f);
+        const float vc = sqrtf(inward * d), sp = ((k & 1U) != 0U) ? -vc : vc;
+        a->u = h->u - sp * dy / d; a->v = h->v + sp * dx / d; a->dead = 3U; a->host = (uint8_t)k;
+        return;
     }
 }
 static void orbit(p_t *a)
 {
-    const body_t *h = &s_b[s_g[a->host]];
-    float au = 0.0f, av = 0.0f, near = 1.0e9f;
-    uint32_t best = NG;
-    for (uint32_t k = 0U; k < s_ng; k++) {
-        const body_t *o = &s_b[s_g[k]];
-        if ((o->type != HOLE) || (o->gal == 0U)) { continue; }
-        const float ox = nearest(o->x - a->x, W), oy = nearest(o->y - a->y, H), d2 = ox * ox + oy * oy;
-        if (d2 < near) { near = d2; best = k; }
-        const float g = ((k == a->host) ? 0.1225f : 0.07f) / (d2 + 16.0f);
-        au += g * ox; av += g * oy;
-    }
-    const float dx = nearest(a->x - h->x, W), dy = nearest(a->y - h->y, H), d = sqrtf(dx * dx + dy * dy) + 0.5f;
-    if ((h->type != HOLE) || (h->gal == 0U) || (d > 70.0f)) {          /* stripped or merged: join the nearest, else drift free */
-        if ((best < NG) && (near < 1600.0f)) { a->host = (uint8_t)best; } else { a->dead = 0U; }
-        return;
-    }
-    const float vc = 0.35f * d / sqrtf(d * d + 16.0f), sp = ((a->host & 1U) != 0U) ? -vc : vc;
-    a->u += au + 0.002f * (h->u - sp * dy / d - a->u); a->v += av + 0.002f * (h->v + sp * dx / d - a->v);
-    a->x = wrapf(a->x + a->u, W); a->y = wrapf(a->y + a->v, H);
-}
-/* Stand-in for the angular momentum that keeps real neighbours apart: each body eases into a circular
-   orbit round its strongest heavier neighbour, and is pushed outward if too close. Momentum conserved. */
-static void settle(void)
-{
+    float au = 0.0016f * gather(s_gx, a->x, a->y), av = 0.0016f * gather(s_gy, a->x, a->y), near = 1.0e9f;
     for (uint32_t i = 0U; i < s_nb; i++) {
-        body_t *b = &s_b[i];
-        if ((b->type == GONE) || (b->tear != 0U) || (b->host != 0U) || (b->gal != 0U)) { continue; }
-        float best = 0.0f; uint32_t pick = NB;
-        for (uint32_t j = 0U; j < s_nb; j++) {
-            const body_t *a = &s_b[j];
-            if ((j == i) || (a->type == GONE) || (a->type == PLANET) || (a->m < b->m) || ((a->m == b->m) && (j > i))) { continue; }
-            const float dx = nearest(b->x - a->x, W), dy = nearest(b->y - a->y, H), d2 = dx * dx + dy * dy + 1.0f;
-            if ((d2 < 3600.0f) && ((a->m / d2) > best)) { best = a->m / d2; pick = j; }
-        }
-        if (pick == NB) { continue; }
-        body_t *a = &s_b[pick];
-        const float dx = nearest(b->x - a->x, W), dy = nearest(b->y - a->y, H), d = sqrtf(dx * dx + dy * dy) + 0.01f;
-        const float nx = dx / d, ny = dy / d, ru = b->u - a->u, rv = b->v - a->v, gap = 3.0f * (radius(a) + radius(b)) + ((a->type == HOLE) ? 16.0f : 3.0f);
-        const float spin = ((nx * rv - ny * ru) < 0.0f) ? -1.0f : 1.0f, vc = fminf(sqrtf(GB * (a->m + b->m) / fmaxf(d, gap)), 0.6f);
-        const float out = (d < gap) ? 0.25f * (gap - d) / gap : 0.0f;
-        const float k = (a->type == HOLE) ? 0.2f : 0.08f, du = k * (-spin * vc * ny + out * nx - ru), dv = k * (spin * vc * nx + out * ny - rv);
-        const float f = a->m / (a->m + b->m + 1.0e-6f);
-        b->u += du * f; b->v += dv * f; a->u -= du * (1.0f - f); a->v -= dv * (1.0f - f);
+        const body_t *o = &s_b[i];
+        if (o->type != HOLE) { continue; }
+        const float ox = nearest(o->x - a->x, W), oy = nearest(o->y - a->y, H), d2 = ox * ox + oy * oy;
+        if ((o->gal != 0U) && (d2 < near)) { near = d2; }
+        const float g = ((o->gal != 0U) ? 0.1225f : 0.0016f * fminf(o->m, 400.0f) / 4.0f) / ((d2 + 16.0f) * sqrtf(d2 + 16.0f));
+        const float k = (o->gal != 0U) ? sqrtf(d2 + 16.0f) : 1.0f;     /* galaxy halo: 1/d force; bare hole: 1/d^2 */
+        au += g * k * ox; av += g * k * oy;
     }
+    user_hole_pull(a->x, a->y, &au, &av);
+    a->u += au; a->v += av;
+    a->x = wrapf(a->x + a->u, W); a->y = wrapf(a->y + a->v, H);
+    if (near > 62500.0f) { a->dead = 0U; }      /* far from every galaxy: rejoins the gas */
 }
 /* Galaxy centres carry unseen halos that pull on each other. */
 static void halo_pull(body_t *b)
@@ -430,7 +394,7 @@ static void halo_pull(body_t *b)
     for (uint32_t k = 0U; (b->gal != 0U) && (k < s_ng); k++) {
         const body_t *o = &s_b[s_g[k]];
         if ((o == b) || (o->type != HOLE) || (o->gal == 0U)) { continue; }
-        const float dx = nearest(o->x - b->x, W), dy = nearest(o->y - b->y, H), g = 0.04f / (dx * dx + dy * dy + 400.0f);
+        const float dx = nearest(o->x - b->x, W), dy = nearest(o->y - b->y, H), g = 0.08f * o->m / (o->m + b->m + 1.0e-3f) / (dx * dx + dy * dy + 400.0f);
         b->u += g * dx; b->v += g * dy;
     }
 }
@@ -454,40 +418,35 @@ static void bodies_step(float ramp)
             if (b->type == GONE) { continue; }
             const float dx = nearest(b->x - a->x, W), dy = nearest(b->y - a->y, H), d2 = dx * dx + dy * dy;
             const float rr = radius(a) + radius(b) + (((a->type == HOLE) != (b->type == HOLE)) ? 1.0f : 0.0f);
-            if (((a->tear != 0U) && (a->by == j)) || ((b->tear != 0U) && (b->by == i))) { continue; }
             const float du = b->u - a->u, dv = b->v - a->v, vv = du * du + dv * dv;
             const float t = (vv > 1.0e-6f) ? fminf(fmaxf(-(dx * du + dy * dv) / vv, 0.0f), 1.0f) : 0.0f;
             const float qx = dx + du * t, qy = dy + dv * t;
             if ((qx * qx + qy * qy) < rr * rr) {
-                if ((a->tear == 0U) && (b->tear == 0U)) { collide(a, b); } else { bounce(a, b, radius(a) + radius(b)); }
+                collide(a, b);
+                if (a->type == GONE) { break; }
                 continue;
             }
-            const float f = GB / ((d2 + 2.0f) * sqrtf(d2 + 2.0f));
+            const float f = GB / ((d2 + 16.0f) * sqrtf(d2 + 16.0f));   /* softened */
             a->u += f * b->m * dx; a->v += f * b->m * dy; b->u -= f * a->m * dx; b->v -= f * a->m * dy;
         }
     }
-    settle();
     for (uint32_t i = 0U; i < s_nb; i++) {
         body_t *b = &s_b[i];
         if (b->type == GONE) { continue; }
-        if (b->tear != 0U) { tear_step(b); } else { evolve(b); }
+        evolve(b);
         if (b->type == GONE) { continue; }
         const uint32_t g = ((uint32_t)b->y / 4U % GY) * GX + (uint32_t)b->x / 4U % GX;
         const body_t *h = (b->host != 0U) ? &s_b[b->host - 1U] : NULL;
-        if ((h != NULL) && (b->tear == 0U) && ((h->type == STAR) || (h->type == GIANT) || (h->type == WDWARF)) && (h->m > s_mass)) {
-            const float w = sqrtf(GB * h->m / (b->orb * b->orb * b->orb));   /* Kepler rate */
-            b->ph += w;
-            const float nx = wrapf(h->x + b->orb * cosf(b->ph), W), ny = wrapf(h->y + b->orb * sinf(b->ph), H);
-            b->u = h->u - w * b->orb * sinf(b->ph); b->v = h->v + w * b->orb * cosf(b->ph); b->x = nx; b->y = ny;
-        } else {
-            b->host = 0U;
-            const float mg = 0.0016f;
-            b->u += mg * ramp * s_gx[g]; b->v += mg * ramp * s_gy[g];
-            b->u *= 0.999f; b->v *= 0.999f;   /* drag from surrounding gas */
-            b->x = wrapf(b->x + b->u, W); b->y = wrapf(b->y + b->v, H);
-        }
+        (void)h;
+        b->host = 0U;
+        const float mg = 0.0016f;
+        b->u += mg * ramp * gather(s_gx, b->x, b->y); b->v += mg * ramp * gather(s_gy, b->x, b->y);
+        user_hole_pull(b->x, b->y, &b->u, &b->v);
+        const float v = sqrtf(b->u * b->u + b->v * b->v);
+        if (v > 2.0f) { b->u *= 2.0f / v; b->v *= 2.0f / v; }
+        b->x = wrapf(b->x + b->u, W); b->y = wrapf(b->y + b->v, H);
         halo_pull(b); keep_inside(&b->x, &b->y, &b->u, &b->v);
-        b->eat = (b->type == HOLE) ? 2U : ((b->type == PROTO) ? (uint8_t)(3U + (uint32_t)(b->cap / 150.0f)) : 0U);
+        b->eat = (b->type == HOLE) ? 2U : ((b->type == PROTO) ? (uint8_t)(4U + (uint32_t)(b->cap / 60.0f)) : 0U);
         const int hot = (((b->type == STAR) || (b->type == GIANT)) && (b->m > 6.0f * SUN)) ? 1 : 0;
         const int R = (hot != 0) ? 7 : ((b->type == HOLE) ? 2 : ((b->eat > 0U) ? 1 : 0));
         for (int oy = -R; (b->type != PLANET) && (oy <= R); oy++) {
@@ -511,10 +470,11 @@ static int gas_hook(p_t *a, float rho, uint32_t g)
             b->m += s_mass; b->eat--; a->dead = 1U; s_eaten++; return 1;
         }
         if (s_lit[g] > 0.0f) { const float k = 0.3f * s_lit[g] / d2; a->u += k * dx; a->v += k * dy; }
-    } else if ((rho > 5.0f) && (hypotf(a->x - 512.0f, a->y - 256.0f) < 215.0f) && (a->boom < 0.2f) && (s_tick > 150U) && (frand() < 0.0004f)) {
+    } else if ((rho > ((a->metal != 0U) ? 1.0f : 2.5f)) && (hypotf(a->x - 512.0f, a->y - 256.0f) < 215.0f) && (a->boom < 0.2f) && (s_tick > 150U) && (frand() < ((a->metal != 0U) ? 0.0015f : 0.00025f))   /* metals help gas cool */) {
         body_t *b = new_body(a->x, a->y, a->u, a->v, PROTO);
         if (b != NULL) {
-            b->m = s_mass; b->cap = fminf(SUN * 0.4f * powf(frand() + 1.0e-4f, -0.74f), 3000.0f);
+            b->m = s_mass; b->cap = (frand() < 0.25f) ? SUN * (9.0f + 20.0f * frand()) : fminf(SUN * 0.4f * powf(frand() + 1.0e-4f, -0.74f), 3000.0f);
+            if (a->metal != 0U) { s_reborn++; }
             s_near[g] = (uint16_t)((b - s_b) + 1); a->dead = 1U; s_eaten++; return 1;
         }
     } else { /* free gas */ }
@@ -636,7 +596,7 @@ static void bodies_draw(float sc)
             }
             orb(X, Y, 1.5f, 4.0f, 200, 230, 255, 0, 0);
         } else {
-            orb(X, Y, r, r * (2.0f + 0.5f * fminf(ms, 10.0f)), b->cr, b->cg, b->cb, 0, 0);     /* heavier = wider glow */
+            orb(X, Y, r, r * (1.5f + 0.12f * fminf(ms, 10.0f)), b->cr, b->cg, b->cb, 0, 0);     /* heavier = wider glow */
             for (float t = r; (ms > 4.0f) && (t < 6.0f * r); t += 1.0f) {     /* diffraction spikes */
                 const uint32_t k = (uint32_t)(110.0f * (1.0f - t / (6.0f * r)));
                 px(X + t, Y, k, k, k); px(X - t, Y, k, k, k); px(X, Y + t, k, k, k); px(X, Y - t, k, k, k);
@@ -676,7 +636,7 @@ static void step(void)
         if ((s_ng != 0U) && ((i & 1U) == 0U)) { capture(a); }
         const uint32_t c = cell(wrapf(a->x + 2.0f * frand() - 1.0f, W), wrapf(a->y + 2.0f * frand() - 1.0f, H)), g = ((uint32_t)a->y / 4U % GY) * GX + (uint32_t)a->x / 4U % GX;
         if ((i & 1U) != 0U) {                 /* dark matter: gravity and expansion drag only */
-            a->u = 0.9995f * (a->u + 0.0016f * ramp * gather(s_gx, a->x, a->y)); a->v = 0.9995f * (a->v + 0.0016f * ramp * gather(s_gy, a->x, a->y));
+            a->u += 0.0016f * ramp * gather(s_gx, a->x, a->y); a->v += 0.0016f * ramp * gather(s_gy, a->x, a->y);
             a->x = wrapf(a->x + a->u, W); a->y = wrapf(a->y + a->v, H);
             s_stat[2]++; continue;
         }
@@ -810,7 +770,7 @@ static void draw(void)
             const float px0 = PW / 2 + nearest(a->x - s_cx, W) * sc, py0 = PH / 2 + nearest(a->y - s_cy, H) * sc;
             if ((i & 62U) == 0U) { dot(px0, py0, 1.8f, 0.5f, 0.8f); }
             else if (core != 0) { dot(px0, py0, 0.45f, 0.3f, 0.12f); }
-            else { dot(px0, py0, 0.25f, 0.4f, 0.85f); }
+            else { dot(px0, py0, 0.4f, 0.65f, 1.3f); }
             continue;
         }
         if (a->dead != 0U) { continue; }
@@ -932,7 +892,7 @@ EMSCRIPTEN_KEEPALIVE void move(int k, float x, float y) { if ((k >= 0) && (k < 4
 
 EMSCRIPTEN_KEEPALIVE void reset(uint32_t seed)
 {
-    s_seed_now = seed; s_rng = (seed != 0U) ? seed : 1U; s_tick = 0U; s_nh = 0U; s_ng = 0U; memset(s_t, 0, sizeof s_t); s_bank = 0U; s_eaten = 0U; s_nb = 0U; memset(s_fa, 0, sizeof s_fa); memset(s_near, 0, sizeof s_near); s_n = s_base; s_mass = 120000.0f / (float)s_base;
+    s_seed_now = seed; s_rng = (seed != 0U) ? seed : 1U; s_tick = 0U; s_nh = 0U; s_ng = 0U; s_reborn = 0U; s_holemerge = 0U; s_spn = 0U; memset(s_sp, 0, sizeof s_sp); memset(s_lit, 0, sizeof s_lit); memset(s_t, 0, sizeof s_t); s_bank = 0U; s_eaten = 0U; s_nb = 0U; memset(s_fa, 0, sizeof s_fa); memset(s_near, 0, sizeof s_near); s_n = s_base; s_mass = 120000.0f / (float)s_base;
     const uint32_t cols = (uint32_t)sqrtf((float)s_base) + 1U, rows = (s_base / 2U + cols - 1U) / cols;
     float m[48][4];
     for (uint32_t k = 0U; k < 48U; k++) {
@@ -1017,15 +977,26 @@ EMSCRIPTEN_KEEPALIVE double readout(int k)
     return (k == 0) ? age_gyr(a) : ((k == 1) ? 1.0 / a - 1.0 : 2.7255 / a);
 }
 EMSCRIPTEN_KEEPALIVE void camera(float z, float x, float y) { s_z = z; s_cx = x; s_cy = y; }
+/* 0 stars, 1 black holes, 2 hole mergers, 3 protostars born from supernova debris */
+EMSCRIPTEN_KEEPALIVE int census(int k)
+{
+    uint32_t stars = 0U, holes = 0U;
+    for (uint32_t i = 0U; i < s_nb; i++) {
+        stars += ((s_b[i].type == STAR) || (s_b[i].type == GIANT)) ? 1U : 0U;
+        holes += (s_b[i].type == HOLE) ? 1U : 0U;
+    }
+    const uint32_t v[4] = {stars, holes, s_holemerge, s_reborn};
+    return ((k >= 0) && (k < 4)) ? (int)v[k] : 0;
+}
 EMSCRIPTEN_KEEPALIVE int stat_of(int k) { return ((k >= 0) && (k < 5)) ? (int)s_stat[k] : 0; }
 EMSCRIPTEN_KEEPALIVE int swallowed(void) { float m = 0.0f; for (uint32_t b = 0U; b < s_nh; b++) { m += s_hm[b]; } (void)m; return (int)(s_eaten + s_bank); }
 
 EM_JS(void, page, (void), {
     document.head.insertAdjacentHTML("beforeend", '<meta name="viewport" content="width=device-width,initial-scale=1">');
-    document.body.innerHTML = '<style>body{margin:0;background:#000;color:#cbd;font:14px system-ui}canvas{display:block;width:100vw;height:100dvh;object-fit:cover;touch-action:none}nav{position:fixed;bottom:0;left:0;right:0;opacity:.7}div{display:flex;gap:6px;padding:4px 8px;overflow-x:auto;justify-content:safe center}nav.off div{display:none}#m{position:fixed;right:8px;top:8px;opacity:.6}select,button{font:12px system-ui;flex:none;min-height:40px;color:#dde;background:#0006;border:1px solid #ffffff26;border-radius:20px;padding:0 14px}p{display:none;margin:0;text-align:center;font-size:12px}</style><canvas width="1600" height="800"></canvas><nav><div><button>Big Bang</button><button>Pause</button><button>Speed 1x</button><button>Reset view</button></div><div><button>Black hole</button><button>White hole</button><button>Wormhole</button></div><div><button id=add>Particle ejector</button><select id=amt><option value=120000>120k parcels</option><option value=300000 selected>300k parcels</option><option value=600000>600k (slow)</option><option value=1200000>1.2M (very slow)</option></select></div><p></p></nav><button id=m aria-label="Show or hide controls">&#9776;</button>';
+    document.body.innerHTML = '<style>body{margin:0;background:#000;color:#cbd;font:14px system-ui}canvas{display:block;width:100vw;height:100dvh;object-fit:cover;touch-action:none}nav{position:fixed;bottom:0;left:0;right:0;opacity:.7}div{display:flex;gap:6px;padding:4px 8px;overflow-x:auto;justify-content:safe center}nav.off div{display:none}#m{position:fixed;right:8px;top:8px;opacity:.6}select,button{font:12px system-ui;flex:none;min-height:40px;color:#dde;background:#0006;border:1px solid #ffffff26;border-radius:20px;padding:0 14px}p{margin:0;text-align:center;font-size:12px}</style><canvas width="1600" height="800"></canvas><nav><div><button>Big Bang</button><button>Pause</button><button>Speed 1x</button><button>Reset view</button></div><div><button>Black hole</button><button>White hole</button><button>Wormhole</button></div><div><button id=add>Particle ejector</button><select id=amt><option value=120000>120k parcels</option><option value=300000 selected>300k parcels</option><option value=600000>600k (slow)</option><option value=1200000>1.2M (very slow)</option></select></div><p></p></nav><button id=m aria-label="Show or hide controls">&#9776;</button>';
     document.getElementById("m").onclick = () => document.querySelector("nav").classList.toggle("off");
     const cv = document.querySelector("canvas"), ctx = cv.getContext("2d"), img = ctx.createImageData(1600, 800);
-    const [bang, pause, speed, home, ...objs] = document.querySelectorAll("button"), info = document.querySelector("p");
+    const all = Array.from(document.querySelectorAll("button")), bang = all[0], pause = all[1], speed = all[2], home = all[3], objs = all.slice(4), info = document.querySelector("p");
     let z = 1, x = 512, y = 256, run = 1, rate = 1, seed = (Date.now() % 1000000) + 1, n = 0;
     Module._reset(seed);
     const pts = new Map();
@@ -1064,7 +1035,7 @@ EM_JS(void, page, (void), {
         const p = Module._frame(run * rate);
         img.data.set(HEAPU8.subarray(p, p + img.data.length));
         ctx.putImageData(img, 0, 0);
-        if (++n % 20 === 0) info.textContent = "fusing " + Module._stat_of(0) + " | exploding " + Module._stat_of(1) + " | black holes " + Module._stat_of(4) + " | matter " + (Module._stat_of(2) + Module._swallowed()) + " of " + Module._total() + " | running " + Module._done() + "x";
+        if (++n % 20 === 0) info.textContent = "stars " + Module._census(0) + " | black holes " + Module._census(1) + " | holes merged " + Module._census(2) + " | stars born from supernova debris " + Module._census(3);
         if (n % 20 === 0) {
             const age = Module._readout(0);
             info.textContent += " | age " + (age < 0.1 ? (age * 1e6).toFixed(0) + " thousand years" : age.toFixed(2) + " billion years")
