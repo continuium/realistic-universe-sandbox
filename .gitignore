@@ -1,0 +1,4 @@
+*.wasm
+*.o
+.DS_Store
+Thumbs.db
