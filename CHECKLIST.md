@@ -35,6 +35,24 @@
 - [ ] Save, load, inspect, overlays, follow
 - [ ] No lag
 
+## A2. Latest requests (to-do)
+
+- [~] Stars born from gas, with phases: protostar, main sequence, giant, remnant
+- [~] White dwarfs, neutron stars, pulsars, supernovae, planetary nebulae
+- [~] Planets formed with stars (their masses are far too large)
+- [~] Collisions: merge or shatter; black holes merge and tear stars apart (not seen on screen yet)
+- [~] Nebulae and ionised gas colours
+- [~] Particle ejector (not tried by hand)
+- [~] Wormhole mouths show the other side (not checked)
+- [~] Swirling, cooling opening
+- [~] Show it visually, not as text
+- [ ] All galaxy types, including spirals
+- [ ] Pillars of Creation and similar structures
+- [ ] True scales of size, distance and mass
+- [ ] Relativity beyond the lensing effect; full physics
+- [ ] Better universe boundary (the view now wraps when panned; not checked)
+- [ ] Faster steps
+
 ## B. Every bullet in your requirements file
 
 Not individually assessed yet, so all are left unchecked.
@@ -456,3 +474,54 @@ Not individually assessed yet, so all are left unchecked.
 - [ ] 347. Complete controls, inspection, diagnostics, and user experimentation.
 - [ ] 348. Preservation of the existing engine, renderer, graphics API, and Emscripten workflow.
 - [ ] 349. A working, compiled, tested, integrated application with no major requested feature intentionally left as a future phase.
+
+## A3. Added from the latest message
+- [~] Supernova as a sequence (core shrinks, light rises and fades, clumpy shell leaves over time)
+- [~] Gradual change of size and colour between star phases
+- [ ] Gradual creation and destruction for mergers, tidal disruption, planet formation
+- [ ] Planet, star and black hole collisions that visibly deform and tear
+- [ ] Pillars of Creation, many nebula types, all galaxy types
+- [ ] Cosmic web look from the old version (reference file to be attached)
+- [ ] Keep the current intro
+- [ ] Better wormhole look and logic; black holes swallowing black holes
+- [ ] "Add matter" button becomes a particle ejector that feels right
+- [ ] Matter must not collect only around black holes
+- [ ] Better universe boundary (not a visible rectangle)
+- [ ] Real scales; Newtonian gravity and relativity
+- [ ] Show things visually instead of in text; better UI; faster
+
+# HANDOVER (newest state; overrides older marks above)
+
+## Files and build
+- `universe.c` is the whole app (C and inline JS). Output: `index.html`.
+- `emcc universe.c -O3 -g1 -sSINGLE_FILE=1 -sINITIAL_MEMORY=134217728 -sEXPORTED_RUNTIME_METHODS=HEAPF32,HEAPU8,HEAPU32 -o index.html`
+- With Debian emscripten 3.1.6 the command exits 1 in the HTML minifier after writing a working page.
+- Native testing: stub `emscripten.h` and `page()`, include universe.c, call `reset()` and `frame(1)`, dump pixels.
+
+## Owner wants
+Realistic physics, real scales, gradual visible events (nothing popping), galaxies and structures like the early universe,
+all kinds of cosmic objects, shown visually and not in text. `universe_web.c` has the cosmic web look they love.
+Do not remove features without asking. Do not claim what was not tested.
+
+## Done in this latest work (tested only as noted)
+- Supernova sequence, larger for heavier stars (size scaling not visually tested)
+- Disruption and merger over 70 steps (only black hole + star tested; the lens distorts the debris)
+- Circular view, shrink-and-restart on Big Bang, clock-based seed, no birth swirl, continuous star colours
+- Holes now wrap when panning (not tested by hand)
+
+## Open, in suggested order
+1. Stable orbits: track planets over many periods. A first fix (host gravity + softened speed) made proximity worse; reverted.
+2. Structures and galaxies: compare with `universe_web.c` (LambdaCDM particle mesh, 256x256) and consider using it as the gravity core,
+   with gas, stars and bodies on top. universe.c uses a 256x128 mesh, gas pressure and contact drag. Cause not yet proven.
+3. Gas needs angular momentum and cooling to form disks and spirals.
+4. Planet-planet, star-star tearing: test and improve visuals.
+5. Real scales need zoom levels; current star radius to planet orbit is about 1:4 (real Sun to Mercury about 1:83).
+6. Missing objects: moons, asteroids, comets, rings, nebula types, pillars, galaxy types, quasars.
+7. Wormhole look and logic, relativity, UI, performance (frame rate never measured).
+
+## Knowledge log (append after every change)
+- Tear debris was 24 discs per body and looked like bead chains; now a core plus 700 faint points (`bodies_draw`).
+- Holes started at fixed positions, partly outside the circle. They now spawn at the view centre, are bigger and drift with gas gravity.
+- Gas colour is a false-colour nebula palette (density, metals, spatial patches). It is artistic, not spectral physics.
+- Tear test: force a HOLE and a STAR 10 units apart natively, render at steps 2, 20, 40, 68.
+- Feedback: owner tests by eye and sends screenshots. Check the pictures before claiming an improvement.
