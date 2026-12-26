@@ -525,3 +525,64 @@ Do not remove features without asking. Do not claim what was not tested.
 - Gas colour is a false-colour nebula palette (density, metals, spatial patches). It is artistic, not spectral physics.
 - Tear test: force a HOLE and a STAR 10 units apart natively, render at steps 2, 20, 40, 68.
 - Feedback: owner tests by eye and sends screenshots. Check the pictures before claiming an improvement.
+
+# HANDOVER 2026-12-26 (newest; overrides everything above)
+
+## Next agent: files
+`universe.c` (source), `index.html` (build), this file. `universe_web.c` was never supplied; ask the owner.
+Build (full optimisation): `emcc universe.c -O3 -g1 -sSINGLE_FILE=1 -sINITIAL_MEMORY=134217728 -sEXPORTED_RUNTIME_METHODS=HEAPF32,HEAPU8,HEAPU32 -o index.html`
+This build was linked at -O1 (conda binaryen mismatch), so it may be slower than the previous one. Rebuild with a matched emsdk.
+
+## Done now
+- Gravity: longer range (-0.35/(k2+0.006)), fading after step 260 as a stand-in for expansion (not Friedmann dynamics).
+- Planets on Kepler rails around their star (approximation: no planet-planet gravity until released).
+- Heavier protostars possible; holes accrete slower; Hawking evaporation, hugely time-compressed (real stellar holes are far too cold to see it).
+- Tidal debris along the line between bodies; hard impacts break both.
+- Smaller user holes, soft-glow white hole (hypothetical object), gas hue regions (artistic), collapse to a point, quieter UI with hide button.
+
+## Tested
+Headless, seed 7: gas parcels 289k-294k of 300k at steps 900 and 2000; web and stars visible at 2000.
+NOT tested: browser, phone, restart animation, white hole, planets over many orbits, collisions, evaporation, very massive stars, frame rate.
+
+## TODO, in order
+1. Owner checks the untested items by eye.
+2. Performance: matched toolchain, profile fluid/gravity, then SIMD.
+3. Galaxies: disks with angular momentum and cooling; spiral/elliptical presets; central holes.
+4. Moons, asteroids, comets, rings, quasars, nebula types, pillars.
+5. Scale: zoom levels with their own coordinates (Sun radius : 1 AU is about 1:215; one flat grid cannot hold that).
+6. Surfaces and lighting for planets; wormhole look; relativity beyond lensing.
+7. Research published methods (particle-mesh, SPH, Barnes-Hut); check licences before reusing code.
+
+## 2026-12-26, collisions and tails
+- Swept contact test. Faster than escape speed: rebound (restitution 0.5) plus a little debris; slower: stick and merge.
+- Tidal tail is narrow and drawn only toward black holes.
+- Tested natively, two equal stars head-on, 100 steps, closing speeds 0.05, 0.5, 2, 6: no pass-through.
+- NOT tested: unequal or grazing hits, three-body pileups, planets, the tail's look by eye. Gas still passes over bodies.
+- Open: square-edged purple gas patches in owner screenshots (likely the gravity/fluid mesh; unconfirmed).
+
+## 2026-12-26, objects and interaction
+- Gas now feels stars and holes (they were missing from the gravity mesh). GB x3, later-time gravity floor 0.16.
+- Sparks on every contact. Step 320 places: 5 template galaxies, 2 star clusters, 2 magnetars, pulsar, white dwarf, massive stars, brown dwarfs, 3 small primordial holes.
+- Galaxy shapes are drawn templates round a moving hole, NOT simulated. Jets, disks, magnetar loops and Hawking glow are illustrations.
+- Tested: one headless picture at step 700 only. Not tested: sparks, evaporation, galaxy merger, bubbles, long runs.
+- TODO: real particle galaxies and disks; comets, moons, rings, asteroids.
+
+## 2026-12-26, squares, stability, galaxy growth
+- Square clumps: cloud-in-cell gravity, dithered gas cells.
+- Removed all spawned objects and drawn galaxy templates. Up to 6 galaxy centres appear from step 300 at the densest gas; disks grow from captured gas (spin and cooling are imposed rules, not emergent).
+- Calmer: GB 0.006, drag on bodies. Magnetars now come from supernovae.
+- Lost with the removal: ring/barred presets, guaranteed rare objects, star clusters, brown dwarfs, primordial holes.
+- Tested: headless still at step 1500. Stability over motion, phone, browser not tested. No real spiral arms yet.
+
+## 2026-12-26, orbits and less destruction
+- `settle()` eases each body into a circular orbit round its strongest heavier neighbour. This is an imposed rule, not pure N-body gravity.
+- Planets and grown stars deflect on contact; protostar clumps, neutron star pairs and black holes can still destroy.
+- Black holes are always drawn (galaxy centres were nearly invisible). Jets removed.
+- Measured natively, 1500 steps, seeds 7/11/23: bodies torn 699/607/619 before, 151/285/304 after; alive 84/60/40 before, 498/391/414 after.
+- Most remaining losses are planets and stars eaten by black holes. Body cap (500) is nearly reached. Orbits in motion not checked by eye.
+
+## 2026-12-26, motion and interaction
+- Less damping and more late gravity so the web keeps moving. Galaxy centres attract each other; disk stars feel all of them (tides, hand-over after mergers).
+- Bodies and user holes are turned back at radius 232, so they stay inside the drawn circle (an artificial wall).
+- Measured natively, seed 7: galaxy centres move between steps 500/1000/1500; bodies outside the circle 3/1/0 (wall applies to centre radius).
+- Disk star count fell from 5453 to 2534 between steps 1000 and 1500 (mergers strip disks); watch this.
