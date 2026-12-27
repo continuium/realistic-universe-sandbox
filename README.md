@@ -3,7 +3,7 @@
 A browser universe sandbox written in one C file, compiled to a single HTML page with Emscripten and drawn with WebGL.
 Matter starts at a point, spreads into a cosmic web, clumps, heats up and forms stars and black holes.
 
-It is a visual toy model, not a physically accurate simulation. [CHECKLIST.md](v4/CHECKLIST.md) lists what is done, partial and missing.
+It is a visual toy model, not a physically accurate simulation.
 
 ![Overview](docs/screenshots/v3v4-overview.png)
 
