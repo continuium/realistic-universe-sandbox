@@ -3,20 +3,20 @@
 A browser universe sandbox written in one C file, compiled to a single HTML page with Emscripten and drawn with WebGL.
 Matter starts at a point, spreads into a cosmic web, clumps, heats up and forms stars and black holes.
 
-It is a visual toy model, not a physically accurate simulation. [CHECKLIST.md](versions/v4/CHECKLIST.md) lists what is done, partial and missing.
+It is a visual toy model, not a physically accurate simulation. [CHECKLIST.md](v4/CHECKLIST.md) lists what is done, partial and missing.
 
 ![Overview](docs/screenshots/v3v4-overview.png)
 
 ## Run
 
-Open `versions/v4/index.html` (or any other version) in a browser with WebGL. No server or install is needed.
+Open `v4/index.html` (or any other version) in a browser with WebGL. No server or install is needed.
 
 ## Build
 
 Needs the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html).
 
 ```sh
-cd versions/v4
+cd v4
 emcc universe.c -O3 -sSINGLE_FILE=1 -o index.html
 ```
 
@@ -33,10 +33,10 @@ Each version has its own folder and a matching git tag.
 
 | Folder | Main change |
 |------|-------------|
-| [`v1`](versions/v1) | Flat 2D cosmic web with 120k parcels |
-| [`v2`](versions/v2) | Particle ejector and parcel-count selector (up to 1.2M) |
-| [`v3`](versions/v3) | New menu, stars, planets and collisions |
-| [`v4`](versions/v4) | Simpler merge-or-bounce collisions, new counters for mergers and reborn stars (experimental) |
+| [`v1`](./v1) | Flat 2D cosmic web with 120k parcels |
+| [`v2`](./v2) | Particle ejector and parcel-count selector (up to 1.2M) |
+| [`v3`](./v3) | New menu, stars, planets and collisions |
+| [`v4`](v4) | Simpler merge-or-bounce collisions, new counters for mergers and reborn stars (experimental) |
 
 ## Screenshots
 
